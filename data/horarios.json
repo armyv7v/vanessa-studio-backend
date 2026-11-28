@@ -17,5 +17,6 @@
     "end": "20:00",
     "daysToShow": 35,
     "extraChargeClp": 5000
-  }
+  },
+  "bookingLeadHours": 24
 }

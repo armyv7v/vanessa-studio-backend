@@ -29,6 +29,7 @@ const DEFAULT_HORARIOS = {
         enabled: true,
         expireAfterHours: 24,
     },
+    bookingLeadHours: 24,
 };
 
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -199,6 +200,20 @@ function sanitizeAutoCancelUnpaidConfig(input) {
     };
 }
 
+function sanitizeBookingLeadHours(input) {
+    if (input === undefined || input === null || input === '') {
+        return DEFAULT_HORARIOS.bookingLeadHours;
+    }
+
+    const hours = Number(input);
+
+    if (!Number.isFinite(hours) || hours < 0 || hours > 168 || !Number.isInteger(hours)) {
+        throw new Error('Anticipacion minima invalida');
+    }
+
+    return hours;
+}
+
 function sanitizeConfig(payload) {
     return {
         horarioAtencion: sanitizeHorarioAtencion(payload?.horarioAtencion),
@@ -207,6 +222,7 @@ function sanitizeConfig(payload) {
         blackoutRanges: sanitizeBlackoutRanges(payload?.blackoutRanges),
         extraCuposConfig: sanitizeExtraCuposConfig(payload?.extraCuposConfig),
         autoCancelUnpaidConfig: sanitizeAutoCancelUnpaidConfig(payload?.autoCancelUnpaidConfig),
+        bookingLeadHours: sanitizeBookingLeadHours(payload?.bookingLeadHours),
     };
 }
 
