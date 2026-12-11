@@ -105,6 +105,7 @@ exports.handler = async (event) => {
         const rows = res.data.values || [];
         const now = DateTime.now().setZone(TZ);
         let remindersSent = 0;
+        let remindersFailed = 0;
 
         for (const row of rows.slice(1)) { // Skip header
             const email = row[0];
@@ -147,17 +148,23 @@ exports.handler = async (event) => {
                     type: reminderType
                 });
 
-                await brevoApi.sendTransacEmail({
-                    sender: { name: BREVO_SENDER_NAME, email: BREVO_SENDER_EMAIL },
-                    to: [{ email, name }],
-                    subject: reminderType === 'day_20'
-                        ? '💅 ¡Es hora de renovar tus uñas!'
-                        : '⚠️ Tu progreso de fidelidad está por expirar',
-                    htmlContent: emailHtml,
-                });
+                try {
+                    await brevoApi.sendTransacEmail({
+                        sender: { name: BREVO_SENDER_NAME, email: BREVO_SENDER_EMAIL },
+                        to: [{ email, name }],
+                        subject: reminderType === 'day_20'
+                            ? '💅 ¡Es hora de renovar tus uñas!'
+                            : '⚠️ Tu progreso de fidelidad está por expirar',
+                        htmlContent: emailHtml,
+                    });
 
-                console.log(`Reminder sent to ${email} (${reminderType})`);
-                remindersSent++;
+                    console.log(`Reminder sent to ${email} (${reminderType})`);
+                    remindersSent++;
+                } catch (sendError) {
+                    // Un fallo puntual de Brevo no debe dejar sin recordatorio al resto de clientas.
+                    console.error(`Error sending reminder to ${email}:`, extractBrevoErrorDetails(sendError));
+                    remindersFailed++;
+                }
             }
         }
 
@@ -165,7 +172,9 @@ exports.handler = async (event) => {
             statusCode: 200,
             body: JSON.stringify({
                 success: true,
-                message: `Reminders processed. ${remindersSent} emails sent.`
+                message: `Reminders processed. ${remindersSent} emails sent.`,
+                remindersSent,
+                remindersFailed,
             })
         };
     } catch (error) {
