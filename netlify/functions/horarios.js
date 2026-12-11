@@ -423,3 +423,6 @@ exports.handler = async (event) => {
         };
     }
 };
+
+// Usado por expire-pending-payments para respetar la pausa de auto-cancelacion.
+exports.readConfig = readConfig;
