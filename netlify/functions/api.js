@@ -611,6 +611,14 @@ const listReservationsByRange = async (sheets, startDate, endDate) => {
 };
 
 
+// Escapa datos ingresados por la clienta antes de interpolarlos en HTML de emails.
+const escapeHtml = (value) => String(value ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+
 const buildEmailHtml = ({ clientName, fecha, hora, duracion, telefono, serviceName, htmlLink, loyaltyData, qrCodeDataURL, validationCode, isBooking = false }) => {
   const bankList = BANK_LINES.map((line) => `<li>${line}</li>`).join('');
   const whatsLink = `https://wa.me/${WHATSAPP_PHONE}?text=${encodeURIComponent(
@@ -713,14 +721,14 @@ const buildEmailHtml = ({ clientName, fecha, hora, duracion, telefono, serviceNa
         <h2 style="margin:0;color:#d63384">Confirmacion de reserva</h2>
       </div>
       <div style="padding:20px">
-        <p>Hola <b>${clientName}</b>, tu cita ha sido registrada con exito.</p>
+        <p>Hola <b>${escapeHtml(clientName)}</b>, tu cita ha sido registrada con exito.</p>
         <table style="width:100%;border-collapse:collapse;font-size:14px;margin:12px 0">
-          <tr><td style="padding:6px 0;width:140px"><b>Servicio:</b></td><td>${serviceName || '-'}</td></tr>
+          <tr><td style="padding:6px 0;width:140px"><b>Servicio:</b></td><td>${escapeHtml(serviceName || '-')}</td></tr>
           <tr><td style="padding:6px 0"><b>Fecha:</b></td><td>${fecha}</td></tr>
           <tr><td style="padding:6px 0"><b>Hora:</b></td><td>${hora}</td></tr>
           <tr><td style="padding:6px 0"><b>Duracion:</b></td><td>${duracion} minutos</td></tr>
-          <tr><td style="padding:6px 0"><b>Telefono:</b></td><td>${telefono || '-'}</td></tr>
-          ${htmlLink ? `<tr><td style="padding:6px 0"><b>Evento:</b></td><td><a href="${htmlLink}">Abrir en Google Calendar</a></td></tr>` : ''}
+          <tr><td style="padding:6px 0"><b>Telefono:</b></td><td>${escapeHtml(telefono || '-')}</td></tr>
+          ${htmlLink ? `<tr><td style="padding:6px 0"><b>Evento:</b></td><td><a href="${escapeHtml(htmlLink)}">Abrir en Google Calendar</a></td></tr>` : ''}
         </table>
         
         ${loyaltySection}
@@ -731,7 +739,7 @@ const buildEmailHtml = ({ clientName, fecha, hora, duracion, telefono, serviceNa
           <h3 style="color:#d63384;margin:0 0 10px">✨ Tu C\u00f3digo QR de Validaci\u00f3n</h3>
           <p style="margin:0 0 15px;color:#666;font-size:14px">Presenta este c\u00f3digo al llegar a tu cita</p>
           <img src="${qrCodeDataURL}" alt="QR Code" style="width:200px;height:200px;border:3px solid #d63384;border-radius:12px;margin:10px 0"/>
-          <p style="margin:15px 0 5px;font-size:13px;color:#999">C\u00f3digo: <b>${validationCode}</b></p>
+          <p style="margin:15px 0 5px;font-size:13px;color:#999">C\u00f3digo: <b>${escapeHtml(validationCode)}</b></p>
           <p style="margin:5px 0 0;font-size:12px;color:#888">
             <i>Este c\u00f3digo confirmar\u00e1 tu asistencia y sumar\u00e1 autom\u00e1ticamente tu sello de fidelidad</i>
           </p>
@@ -744,9 +752,9 @@ const buildEmailHtml = ({ clientName, fecha, hora, duracion, telefono, serviceNa
         <p>Transferir a:</p>
         <ul style="margin:0 0 10px 18px;padding:0">${bankList}</ul>
         <p>Envianos el comprobante por WhatsApp:
-          <a href="${whatsLink}" style="color:#d63384;font-weight:bold;text-decoration:none">Enviar comprobante</a>
+          <a href="${escapeHtml(whatsLink)}" style="color:#d63384;font-weight:bold;text-decoration:none">Enviar comprobante</a>
         </p>
-        <p>Codigo de reserva para tu comprobante: <b>${validationCode}</b></p>
+        <p>Codigo de reserva para tu comprobante: <b>${escapeHtml(validationCode)}</b></p>
         <p>Si el pago no se confirma dentro de las proximas <b>24 horas</b>, la hora se liberara automaticamente.</p>
         <p>Si faltas a tu hora, no hay devolucion del abono. Puedes reagendar con el mismo abono avisando minimo 24 horas antes.</p>
         <p style="font-size:12px;color:#666;margin-top:18px">
@@ -765,16 +773,16 @@ const buildPaymentConfirmedEmailHtml = ({ clientName, fecha, hora, serviceName, 
         <h2 style="margin:0;color:#d63384">¡Pago Confirmado!</h2>
       </div>
       <div style="padding:20px">
-        <p>Hola <b>${clientName}</b>,</p>
+        <p>Hola <b>${escapeHtml(clientName)}</b>,</p>
         <p>Tu abono de reserva ha sido validado correctamente. Tu cita está <b>confirmada y asegurada</b>.</p>
         <table style="width:100%;border-collapse:collapse;font-size:14px;margin:12px 0">
-          <tr><td style="padding:6px 0;width:140px"><b>Servicio:</b></td><td>${serviceName || '-'}</td></tr>
+          <tr><td style="padding:6px 0;width:140px"><b>Servicio:</b></td><td>${escapeHtml(serviceName || '-')}</td></tr>
           <tr><td style="padding:6px 0"><b>Fecha:</b></td><td>${fecha}</td></tr>
           <tr><td style="padding:6px 0"><b>Hora:</b></td><td>${hora}</td></tr>
-          ${htmlLink ? `<tr><td style="padding:6px 0"><b>Evento:</b></td><td><a href="${htmlLink}">Abrir en Google Calendar</a></td></tr>` : ''}
+          ${htmlLink ? `<tr><td style="padding:6px 0"><b>Evento:</b></td><td><a href="${escapeHtml(htmlLink)}">Abrir en Google Calendar</a></td></tr>` : ''}
         </table>
         <div style="background:#f8f9fa;padding:15px;border-radius:8px;margin:16px 0;text-align:center">
-          <p style="margin:0;font-size:13px;color:#999">Código de reserva: <b>${validationCode}</b></p>
+          <p style="margin:0;font-size:13px;color:#999">Código de reserva: <b>${escapeHtml(validationCode)}</b></p>
         </div>
         <p>Recordá llegar a la hora de tu cita. Si necesitás reagendar, recordá hacerlo con al menos 24 horas de anticipación.</p>
         <p style="font-size:12px;color:#666;margin-top:18px">
@@ -1610,8 +1618,8 @@ exports.handler = async (event) => {
           const lastDate = recipient.lastAppointmentDate ? DateTime.fromISO(recipient.lastAppointmentDate, { zone: TZ }).toFormat('dd/MM/yyyy') : 'Sin registro';
 
           let customBody = String(bodyHtml || '')
-            .replace(/\{nombre\}/gi, name)
-            .replace(/\{email\}/gi, email)
+            .replace(/\{nombre\}/gi, escapeHtml(name))
+            .replace(/\{email\}/gi, escapeHtml(email))
             .replace(/\{ultima_cita\}/gi, lastDate);
 
           const fullHtml = `
