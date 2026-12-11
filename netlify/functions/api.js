@@ -1726,8 +1726,7 @@ exports.handler = async (event) => {
           statusCode: 409,
           headers: corsHeaders,
           body: JSON.stringify({
-            error: `El horario seleccionado ya no esta disponible. Conflicto con: ${conflictDetails}. Por favor, elige otro.`,
-            conflicts: conflictRes.data.items // Return full details if client wants to use them
+            error: 'El horario seleccionado ya no esta disponible. Por favor, elige otro.',
           }),
         };
       }
