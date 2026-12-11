@@ -1840,21 +1840,25 @@ exports.handler = async (event) => {
 
         const sender = { name: BREVO_SENDER_NAME, email: BREVO_SENDER_EMAIL };
 
-        await brevoApi.sendTransacEmail({
-          sender,
-          to: [{ email: client.email, name: client.name }],
-          subject: `Confirmacion de reserva - ${serviceName}`,
-          htmlContent: emailHtml,
-        });
-
-        if (OWNER_EMAIL) {
-          await brevoApi.sendTransacEmail({
+        // Cada envio va por separado: si falla el de la clienta, Vanessa igual debe enterarse de la cita.
+        const results = await Promise.allSettled([
+          brevoApi.sendTransacEmail({
             sender,
-            to: [{ email: OWNER_EMAIL, name: 'Vanessa Nails Studio' }],
-            subject: `Nueva cita - ${serviceName} (${client.name})`,
+            to: [{ email: client.email, name: client.name }],
+            subject: `Confirmacion de reserva - ${serviceName}`,
             htmlContent: emailHtml,
-          });
-        }
+          }),
+          OWNER_EMAIL
+            ? brevoApi.sendTransacEmail({
+              sender,
+              to: [{ email: OWNER_EMAIL, name: 'Vanessa Nails Studio' }],
+              subject: `Nueva cita - ${serviceName} (${client.name})`,
+              htmlContent: emailHtml,
+            })
+            : Promise.resolve(),
+        ]);
+        const failed = results.find((result) => result.status === 'rejected');
+        if (failed) throw failed.reason;
       } catch (emailError) {
         const brevoError = extractBrevoErrorDetails(emailError);
         console.error('Error enviando emails con Brevo:', {
