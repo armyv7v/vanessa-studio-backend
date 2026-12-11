@@ -1141,6 +1141,23 @@ exports.handler = async (event) => {
         const startTime = DateTime.fromISO(reservation.startLocal, { zone: TZ });
         const endTime = DateTime.fromISO(reservation.endLocal, { zone: TZ });
 
+        // El horario se libero al expirar: verificar que nadie lo haya tomado antes de restaurar
+        const conflictRes = await calendar.events.list({
+          calendarId: CALENDAR_ID,
+          timeMin: startTime.toISO(),
+          timeMax: endTime.toISO(),
+          timeZone: TZ,
+          singleEvents: true,
+          maxResults: 10,
+        });
+        if ((conflictRes.data.items || []).length > 0) {
+          return {
+            statusCode: 409,
+            headers: corsHeaders,
+            body: JSON.stringify({ error: 'No se puede restaurar: el horario de esta reserva ya fue tomado por otra cita o bloqueo. Reagenda antes de confirmar el pago.' })
+          };
+        }
+
         // Insertar en calendario
         const eventTitle = `Cita (Restaurada): ${reservation.service} con ${reservation.name}${reservation.extraCupo === 'SI' ? ' (EXTRA)' : ''}`;
         const eventDescription = [
