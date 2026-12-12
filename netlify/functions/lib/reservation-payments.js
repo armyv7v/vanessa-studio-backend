@@ -1,4 +1,5 @@
 const { DateTime } = require('luxon');
+const { deleteCalendarEventById } = require('./calendar-events');
 
 const PAYMENT_STATUS = {
   PENDING: 'PENDIENTE_PAGO',
@@ -119,21 +120,7 @@ async function confirmReservationPayment({ sheets, spreadsheetId, sheetName, res
 }
 
 async function deleteCalendarEvent(calendar, calendarId, eventId) {
-  if (!eventId) return;
-
-  try {
-    await calendar.events.delete({
-      calendarId,
-      eventId,
-      sendUpdates: 'all',
-    });
-  } catch (error) {
-    const status = error?.code || error?.response?.status;
-    if (status === 404) {
-      return;
-    }
-    throw error;
-  }
+  await deleteCalendarEventById({ calendar, calendarId, rawEventId: eventId });
 }
 
 async function expirePendingReservations({ sheets, calendar, spreadsheetId, sheetName, calendarId, tz, now = DateTime.now().setZone(tz) }) {

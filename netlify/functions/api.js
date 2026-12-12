@@ -13,6 +13,11 @@ const {
   confirmReservationPayment,
   expirePendingReservations,
 } = require('./lib/reservation-payments');
+const {
+  isSameCalendarEvent,
+  patchOrReplaceCalendarEvent,
+  deleteCalendarEventById,
+} = require('./lib/calendar-events');
 
 // --- Configuration ---
 const CALENDAR_ID = '64693698ebab23975e6f5d11f9f3b170a6d11b9a19ebb459e1486314ee930ebf@group.calendar.google.com';
@@ -404,12 +409,6 @@ const findReservationByCode = async (sheets, validationCode) => {
   return null;
 };
 
-const isDeletedCalendarResourceError = (error) => {
-  const status = error?.code || error?.status || error?.response?.status;
-  const message = String(error?.message || error?.response?.data?.error?.message || '').toLowerCase();
-  return status === 404 || status === 410 || message.includes('resource has been deleted') || message.includes('deleted');
-};
-
 const buildCalendarEventPayload = ({ name, email, phone, service, duration, extraCupo, validationCode, startTime, endTime, note = '' }) => ({
   summary: `Cita: ${service} con ${name}${extraCupo === 'SI' ? ' (EXTRA)' : ''}`,
   description: [
@@ -457,8 +456,8 @@ const updateReservationScheduleFields = async ({ sheets, reservation, startTime,
 };
 
 const updateReservationCalendarEvent = async ({ calendar, reservation, updates, note }) => {
-  const startTime = DateTime.fromISO(updates.startLocal || reservation.startLocal, { zone: TZ });
-  const endTime = DateTime.fromISO(updates.endLocal || reservation.endLocal, { zone: TZ });
+  const startTime = parseReservationDate(updates.startLocal || reservation.startLocal, TZ);
+  const endTime = parseReservationDate(updates.endLocal || reservation.endLocal, TZ);
   if (!startTime.isValid || !endTime.isValid) return { eventId: reservation.eventId || '', htmlLink: reservation.htmlLink || '' };
 
   const eventPayload = buildCalendarEventPayload({
@@ -474,36 +473,13 @@ const updateReservationCalendarEvent = async ({ calendar, reservation, updates, 
     note,
   });
 
-  const createReplacementEvent = async () => {
-    const inserted = await calendar.events.insert({
-      calendarId: CALENDAR_ID,
-      sendUpdates: 'all',
-      requestBody: eventPayload,
-    });
-    return {
-      eventId: inserted.data.id || '',
-      htmlLink: inserted.data.htmlLink || '',
-    };
-  };
-
-  if (!reservation.eventId) {
-    return createReplacementEvent();
-  }
-
-  try {
-    const updated = await calendar.events.patch({
-      calendarId: CALENDAR_ID,
-      eventId: reservation.eventId,
-      sendUpdates: 'all',
-      requestBody: eventPayload,
-    });
-    return { eventId: updated.data.id || reservation.eventId, htmlLink: updated.data.htmlLink || reservation.htmlLink || '' };
-  } catch (error) {
-    if (isDeletedCalendarResourceError(error)) {
-      return createReplacementEvent();
-    }
-    throw error;
-  }
+  return patchOrReplaceCalendarEvent({
+    calendar,
+    calendarId: CALENDAR_ID,
+    rawEventId: reservation.eventId,
+    existingHtmlLink: reservation.htmlLink,
+    eventPayload,
+  });
 };
 
 const cancelReservation = async ({ sheets, calendar, reservation, nowIso }) => {
@@ -515,15 +491,11 @@ const cancelReservation = async ({ sheets, calendar, reservation, nowIso }) => {
   );
 
   if (shouldTouchCalendar) {
-    try {
-      await calendar.events.delete({
-        calendarId: CALENDAR_ID,
-        eventId: reservation.eventId,
-        sendUpdates: 'all',
-      });
-    } catch (error) {
-      if (!isDeletedCalendarResourceError(error)) throw error;
-    }
+    await deleteCalendarEventById({
+      calendar,
+      calendarId: CALENDAR_ID,
+      rawEventId: reservation.eventId,
+    });
   }
 
   await sheets.spreadsheets.values.update({
@@ -916,6 +888,8 @@ exports.handler = async (event) => {
                 phone: reservation.phone,
                 service: reservation.service,
                 startLocal: reservation.startLocal,
+                endLocal: reservation.endLocal || '',
+                duration: reservation.duration || '',
                 dateLabel: startLocal.isValid ? startLocal.toFormat('dd/MM/yyyy') : reservation.startLocal,
                 timeLabel: startLocal.isValid ? startLocal.toFormat('HH:mm') : '',
                 attended: reservation.attended === 'SI',
@@ -1306,7 +1280,7 @@ exports.handler = async (event) => {
         singleEvents: true,
         maxResults: 10,
       });
-      const conflicts = (conflictRes.data.items || []).filter((item) => item.id !== reservation.eventId);
+      const conflicts = (conflictRes.data.items || []).filter((item) => !isSameCalendarEvent(item, reservation.eventId));
       if (conflicts.length > 0) {
         return { statusCode: 409, headers: corsHeaders, body: JSON.stringify({ error: 'El nuevo horario ya tiene una cita o bloqueo en Google Calendar.' }) };
       }
