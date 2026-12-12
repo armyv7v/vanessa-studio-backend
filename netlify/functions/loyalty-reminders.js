@@ -45,6 +45,14 @@ function extractBrevoErrorDetails(error) {
     };
 }
 
+// Escapa datos ingresados por la clienta antes de interpolarlos en HTML de emails.
+const escapeHtml = (value) => String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
 const buildReminderEmailHtml = ({ clientName, daysRemaining, currentStamps, deadlineDate, type }) => {
     const deadline = DateTime.fromISO(deadlineDate, { zone: TZ });
     const deadlineFormatted = deadline.toFormat('dd/MM/yyyy');
@@ -71,7 +79,7 @@ const buildReminderEmailHtml = ({ clientName, daysRemaining, currentStamps, dead
         <h2 style="margin:0;color:#d63384">${title}</h2>
       </div>
       <div style="padding:20px">
-        <p>Hola <b>${clientName}</b>,</p>
+        <p>Hola <b>${escapeHtml(clientName)}</b>,</p>
         <p>${message}</p>
         <div style="background:#fff5f8;padding:16px;border-radius:8px;margin:16px 0;border-left:4px solid #d63384">
           <p style="margin:0;font-size:15px">${urgency}</p>
