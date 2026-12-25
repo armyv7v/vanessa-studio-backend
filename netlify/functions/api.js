@@ -1799,6 +1799,18 @@ exports.handler = async (event) => {
         });
       } catch (sheetError) {
         console.error('Error guardando en Sheets:', sheetError);
+        // Evitar evento huérfano en Google Calendar si falló la persistencia en Sheets.
+        if (newEvent?.data?.id) {
+          try {
+            await deleteCalendarEventById({
+              calendar,
+              calendarId: CALENDAR_ID,
+              rawEventId: newEvent.data.id,
+            });
+          } catch (rollbackError) {
+            console.error('Error revirtiendo evento de Calendar tras fallo de Sheets:', rollbackError);
+          }
+        }
         return {
           statusCode: 500,
           headers: corsHeaders,
