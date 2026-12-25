@@ -776,8 +776,15 @@ const getAdminValidationPin = () => {
 };
 
 const isAdminPinValid = (adminPin) => {
-  if (!adminPin) return false;
-  return String(adminPin).trim() === getAdminValidationPin();
+  const expected = getAdminValidationPin();
+  if (!expected) return false;
+  if (typeof adminPin !== 'string' && typeof adminPin !== 'number') return false;
+  const provided = String(adminPin).trim();
+  if (!provided) return false;
+  const bufA = Buffer.from(provided, 'utf8');
+  const bufB = Buffer.from(expected, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 };
 
 const getLatestCustomerByEmail = async (sheets, email) => {
@@ -1404,7 +1411,7 @@ exports.handler = async (event) => {
     // POST/GET /api/clientes - Obtener y agrupar la lista de clientes desde Google Sheets
     if (path.includes('/clientes')) {
       const body = JSON.parse(event.body || '{}');
-      if (body.adminPin && !isAdminPinValid(body.adminPin)) {
+      if (!isAdminPinValid(body.adminPin)) {
         return { statusCode: 401, headers: corsHeaders, body: JSON.stringify({ error: 'Unauthorized' }) };
       }
 
