@@ -101,7 +101,7 @@ const isAllowedOrigin = (origin) => !origin || getAllowedOrigins().includes(orig
 const getCorsHeaders = (event) => {
   const origin = event?.headers?.origin || event?.headers?.Origin || '';
   const headers = {
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Pin',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Credentials': 'true',
     'Vary': 'Origin',
@@ -205,11 +205,12 @@ const getLoyaltyCard = async (sheets, email) => {
 
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId: SHEET_ID,
-    range: `${LOYALTY_SHEET_NAME}!A:H`,
+    range: `${LOYALTY_SHEET_NAME}!A:I`,
   });
 
   const rows = res.data.values || [];
-  const cardRow = rows.find(row => normalizeEmail(row[0]) === normalizedEmail);
+  const rowIndex = rows.findIndex(row => normalizeEmail(row[0]) === normalizedEmail);
+  const cardRow = rowIndex >= 0 ? rows[rowIndex] : null;
 
   if (!cardRow) {
     return {
@@ -220,19 +221,101 @@ const getLoyaltyCard = async (sheets, email) => {
       deadlineDate: null,
       rewardAvailable: false,
       inPenalty: false,
-      appointmentHistory: []
+      appointmentHistory: [],
+      redeemedCount: 0,
+      rewardsAvailable: 0,
+      progress: 0,
+      rowIndex: -1,
+      row: null,
     };
   }
+
+  const currentStamps = parseInt(cardRow[2], 10) || 0;
+  const redeemedCount = Math.max(0, parseInt(cardRow[8], 10) || 0);
+  const rewardsAvailable = Math.floor(Math.max(0, currentStamps) / LOYALTY_GOAL);
 
   return {
     email: cardRow[0],
     name: cardRow[1] || '',
-    currentStamps: parseInt(cardRow[2]) || 0,
+    currentStamps,
     lastAppointmentDate: cardRow[3] || null,
     deadlineDate: cardRow[4] || null,
-    rewardAvailable: cardRow[5] === 'SI',
+    rewardAvailable: cardRow[5] === 'SI' || currentStamps >= LOYALTY_GOAL,
     inPenalty: cardRow[6] === 'SI',
-    appointmentHistory: cardRow[7] ? cardRow[7].split(',') : []
+    appointmentHistory: cardRow[7] ? cardRow[7].split(',') : [],
+    redeemedCount,
+    rewardsAvailable,
+    progress: Math.min(100, Math.max(0, Math.round((currentStamps / LOYALTY_GOAL) * 100))),
+    rowIndex: rowIndex + 1,
+    row: cardRow,
+  };
+};
+
+const getHeaderCaseInsensitive = (headers, name) => {
+  if (!headers || typeof headers !== 'object') return '';
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target && typeof value === 'string') return value;
+  }
+  return '';
+};
+
+// Fail-closed: PIN de entorno vacío o header vacío/solo espacios nunca autoriza.
+const isAdminPinHeaderValid = (event) => {
+  const expected = getAdminValidationPin();
+  if (!expected) return false;
+  const provided = getHeaderCaseInsensitive(event?.headers, 'x-admin-pin').trim();
+  if (!provided) return false;
+  const bufA = Buffer.from(provided, 'utf8');
+  const bufB = Buffer.from(expected, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+};
+
+const redeemLoyaltyReward = async (sheets, email, reservationId) => {
+  const card = await getLoyaltyCard(sheets, email);
+  if (!card || card.rowIndex < 0 || card.currentStamps < LOYALTY_GOAL || card.rewardsAvailable <= 0) {
+    return { ok: false, reason: 'NO_REWARD' };
+  }
+
+  const nextStamps = Math.max(0, card.currentStamps - LOYALTY_GOAL);
+  const nextRedeemedCount = card.redeemedCount + 1;
+  const nextRewardAvailable = nextStamps >= LOYALTY_GOAL;
+  const markerParts = ['CANJE', DateTime.now().setZone(TZ).toISO()];
+  if (typeof reservationId === 'string' && reservationId.trim()) {
+    markerParts.push(reservationId.trim().replace(/,/g, ''));
+  }
+  const history = [...card.appointmentHistory, markerParts.join(':')];
+
+  const existing = Array.isArray(card.row) ? card.row : [];
+  const updatedRow = [
+    existing[0] || card.email,
+    existing[1] || card.name || '',
+    nextStamps,
+    existing[3] || '',
+    existing[4] || '',
+    nextRewardAvailable ? 'SI' : 'NO',
+    existing[6] || 'NO',
+    history.join(','),
+    nextRedeemedCount,
+  ];
+
+  await sheets.spreadsheets.values.update({
+    spreadsheetId: SHEET_ID,
+    range: `${LOYALTY_SHEET_NAME}!A${card.rowIndex}:I${card.rowIndex}`,
+    valueInputOption: 'USER_ENTERED',
+    requestBody: { values: [updatedRow] },
+  });
+
+  return {
+    ok: true,
+    email: normalizeEmail(email),
+    redeemed: true,
+    stamps: nextStamps,
+    rewardsAvailable: Math.floor(nextStamps / LOYALTY_GOAL),
+    progress: Math.min(100, Math.max(0, Math.round((nextStamps / LOYALTY_GOAL) * 100))),
+    redeemedCount: nextRedeemedCount,
+    message: 'Recompensa del 25% canjeada correctamente',
   };
 };
 
@@ -960,23 +1043,24 @@ exports.handler = async (event) => {
         };
       }
 
-      if (email) {
-        const customer = await getLatestCustomerByEmail(sheets, email);
-        if (!customer) {
-          return { statusCode: 200, headers: corsHeaders, body: JSON.stringify({ customer: null }) };
-        }
-        return { statusCode: 200, headers: corsHeaders, body: JSON.stringify({ customer }) };
-      }
-
-      // Endpoint para obtener tarjeta de fidelidad
-      if (event.path && event.path.includes('/loyalty')) {
+      // Endpoint para obtener tarjeta de fidelidad (antes del lookup genérico por email)
+      if (path.includes('/loyalty') && !path.includes('/loyalty/redeem')) {
         const { email: loyaltyEmail } = event.queryStringParameters || {};
         if (!loyaltyEmail) {
           return { statusCode: 400, headers: corsHeaders, body: JSON.stringify({ error: 'Email requerido' }) };
         }
 
         const card = await getLoyaltyCard(sheets, loyaltyEmail);
-        return { statusCode: 200, headers: corsHeaders, body: JSON.stringify({ card }) };
+        const { rowIndex, row, ...publicCard } = card;
+        return { statusCode: 200, headers: corsHeaders, body: JSON.stringify({ card: publicCard }) };
+      }
+
+      if (email) {
+        const customer = await getLatestCustomerByEmail(sheets, email);
+        if (!customer) {
+          return { statusCode: 200, headers: corsHeaders, body: JSON.stringify({ customer: null }) };
+        }
+        return { statusCode: 200, headers: corsHeaders, body: JSON.stringify({ customer }) };
       }
 
       let timeMin, timeMax;
@@ -1691,6 +1775,52 @@ exports.handler = async (event) => {
           body: JSON.stringify({ success: true, campaignId: campId, message: 'Campaña programada exitosamente.' }),
         };
       }
+    }
+
+    if (event.httpMethod === 'POST' && path.includes('/loyalty/redeem')) {
+      if (!isAdminPinHeaderValid(event)) {
+        return {
+          statusCode: 401,
+          headers: corsHeaders,
+          body: JSON.stringify({ error: 'Unauthorized' }),
+        };
+      }
+
+      let payload;
+      try {
+        payload = JSON.parse(event.body || '{}');
+      } catch {
+        return { statusCode: 400, headers: corsHeaders, body: JSON.stringify({ error: 'Email invalido' }) };
+      }
+
+      const email = normalizeEmail(payload?.email || '');
+      if (!isEmailValid(email)) {
+        return { statusCode: 400, headers: corsHeaders, body: JSON.stringify({ error: 'Email invalido' }) };
+      }
+
+      const result = await redeemLoyaltyReward(sheets, email, payload?.reservationId);
+      if (!result.ok) {
+        return {
+          statusCode: 409,
+          headers: corsHeaders,
+          body: JSON.stringify({ error: 'Cliente no tiene recompensa disponible para canjear' }),
+        };
+      }
+
+      return {
+        statusCode: 200,
+        headers: corsHeaders,
+        body: JSON.stringify({
+          ok: true,
+          email: result.email,
+          redeemed: true,
+          stamps: result.stamps,
+          rewardsAvailable: result.rewardsAvailable,
+          progress: result.progress,
+          redeemedCount: result.redeemedCount,
+          message: result.message,
+        }),
+      };
     }
 
     if (event.httpMethod === 'POST') {
