@@ -1,5 +1,7 @@
+const crypto = require('crypto');
 const { google } = require('googleapis');
 const { DateTime } = require('luxon');
+const { getStore } = require('@netlify/blobs');
 const SibApiV3Sdk = require('sib-api-v3-sdk');
 
 const SHEET_ID = '1aE4dnWZQjEJWAMaDEfDRpACVUDU8_F9-fzd_2mSQQeM';
@@ -7,8 +9,10 @@ const LOYALTY_SHEET_NAME = 'TarjetasFidelidad';
 const TZ = 'America/Santiago';
 const LOYALTY_GOAL = 6;
 const LOYALTY_MAX_DAYS = 30;
-const LOYALTY_IDEAL_DAYS = 21;
 const BOOKING_URL = process.env.FRONTEND_URL || 'https://nailsvanessa.cl';
+const BLOB_STORE_NAME = 'vanessa-studio-loyalty-reminders';
+const DEDUPE_BLOB_KEY = 'sent-log.json';
+const DEDUPE_RETENTION_DAYS = 60;
 
 const getGoogleClient = () => {
     const {
@@ -45,6 +49,114 @@ function extractBrevoErrorDetails(error) {
     };
 }
 
+function getHeaderCaseInsensitive(headers, name) {
+    if (!headers || typeof headers !== 'object') return '';
+    const target = name.toLowerCase();
+    for (const [key, value] of Object.entries(headers)) {
+        if (key.toLowerCase() === target && typeof value === 'string') {
+            return value;
+        }
+    }
+    return '';
+}
+
+function safeEqual(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string') return false;
+    const bufA = Buffer.from(a, 'utf8');
+    const bufB = Buffer.from(b, 'utf8');
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Exige autenticación cuando se invoca vía HTTP (event.httpMethod presente).
+ * Las invocaciones de Netlify Scheduled Functions no pasan por HTTP público.
+ */
+function checkHttpAuthorization(event) {
+    if (!event || !event.httpMethod) {
+        return { ok: true };
+    }
+
+    const reminderSecret = (process.env.LOYALTY_REMINDER_SECRET || '').trim();
+    const adminPin = (process.env.ADMIN_VALIDATION_PIN || '').trim();
+
+    if (!reminderSecret && !adminPin) {
+        return { ok: false, statusCode: 503, error: 'Loyalty reminder auth not configured' };
+    }
+
+    const providedSecret = getHeaderCaseInsensitive(event.headers, 'x-reminder-secret').trim();
+    if (reminderSecret && providedSecret && safeEqual(providedSecret, reminderSecret)) {
+        return { ok: true };
+    }
+
+    let bodyPin = '';
+    if (event.body) {
+        try {
+            const parsed = JSON.parse(event.body);
+            if (typeof parsed?.adminPin === 'string' || typeof parsed?.adminPin === 'number') {
+                bodyPin = String(parsed.adminPin).trim();
+            }
+        } catch {
+            // Ignorar body no-JSON
+        }
+    }
+
+    const headerPin = getHeaderCaseInsensitive(event.headers, 'x-admin-pin').trim();
+    const providedPin = headerPin || bodyPin;
+    if (adminPin && providedPin && safeEqual(providedPin, adminPin)) {
+        return { ok: true };
+    }
+
+    return { ok: false, statusCode: 401, error: 'Unauthorized' };
+}
+
+function createDefaultDedupeStore() {
+    let memoryFallback = {};
+    return {
+        async load() {
+            try {
+                const store = getStore({ name: BLOB_STORE_NAME });
+                const raw = await store.get(DEDUPE_BLOB_KEY, { type: 'text' });
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (parsed && typeof parsed === 'object') {
+                        return parsed;
+                    }
+                }
+                return {};
+            } catch (err) {
+                console.warn('Falling back to in-memory dedupe log:', err.message);
+                return { ...memoryFallback };
+            }
+        },
+        async save(log) {
+            memoryFallback = { ...log };
+            try {
+                const store = getStore({ name: BLOB_STORE_NAME });
+                await store.set(DEDUPE_BLOB_KEY, JSON.stringify(log));
+            } catch (err) {
+                console.warn('Failed saving dedupe log to Netlify Blobs:', err.message);
+            }
+        },
+    };
+}
+
+function pruneDedupeLog(log, now) {
+    const cutoff = now.minus({ days: DEDUPE_RETENTION_DAYS });
+    const pruned = {};
+    for (const [key, sentAtIso] of Object.entries(log || {})) {
+        const sentAt = DateTime.fromISO(String(sentAtIso || ''), { zone: TZ });
+        if (sentAt.isValid && sentAt >= cutoff) {
+            pruned[key] = sentAtIso;
+        }
+    }
+    return pruned;
+}
+
+function buildDedupeKey(email, lastDateIsoDay, reminderType) {
+    return `${String(email || '').trim().toLowerCase()}|${lastDateIsoDay}|${reminderType}`;
+}
+
 // Escapa datos ingresados por la clienta antes de interpolarlos en HTML de emails.
 const escapeHtml = (value) => String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -56,7 +168,6 @@ const escapeHtml = (value) => String(value ?? '')
 const buildReminderEmailHtml = ({ clientName, daysRemaining, currentStamps, deadlineDate, type }) => {
     const deadline = DateTime.fromISO(deadlineDate, { zone: TZ });
     const deadlineFormatted = deadline.toFormat('dd/MM/yyyy');
-    const progress = Math.round((currentStamps / LOYALTY_GOAL) * 100);
 
     let title = '';
     let message = '';
@@ -64,7 +175,7 @@ const buildReminderEmailHtml = ({ clientName, daysRemaining, currentStamps, dead
 
     if (type === 'day_20') {
         title = '💅 ¡Es hora de renovar tus uñas!';
-        message = `Han pasado 20 días desde tu última visita. Tus uñas ya deben estar listas para un cambio de look.`;
+        message = 'Han pasado 20 días desde tu última visita. Tus uñas ya deben estar listas para un cambio de look.';
         urgency = `Además, tienes <b>${daysRemaining} días</b> para agendar y mantener tu progreso de fidelidad (${currentStamps}/${LOYALTY_GOAL} sellos).`;
     } else if (type === 'day_25') {
         title = '⚠️ ¡Tu progreso está por expirar!';
@@ -86,95 +197,130 @@ const buildReminderEmailHtml = ({ clientName, daysRemaining, currentStamps, dead
         </div>
         <p style="text-align:center;margin:20px 0">
           <a href="${BOOKING_URL}" style="display:inline-block;background:#d63384;color:white;padding:12px 24px;text-decoration:none;border-radius:6px;font-weight:bold">
-            Agendar Ahora
+            Agendar mi próxima cita
           </a>
         </p>
-        <p style="font-size:13px;color:#666;margin-top:16px">
-          💡 <i>Recuerda: El ciclo ideal es cada 21 días para mantener tus uñas perfectas.</i>
-        </p>
-        <p style="font-size:12px;color:#666;margin-top:18px">
-          Gracias por tu preferencia.<br>Vanessa Nails Studio
+        <p style="font-size:12px;color:#777;text-align:center">
+          Recuerda que el mantenimiento ideal es cada 21 días para cuidar la salud de tus uñas.
         </p>
       </div>
     </div>
   </div>`;
 };
 
+const defaultDedupeStore = createDefaultDedupeStore();
+
+async function runLoyaltyReminders({
+    sheets,
+    emailApi = brevoApi,
+    dedupeStore = defaultDedupeStore,
+    now = DateTime.now().setZone(TZ),
+}) {
+    const res = await sheets.spreadsheets.values.get({
+        spreadsheetId: SHEET_ID,
+        range: `${LOYALTY_SHEET_NAME}!A:H`,
+    });
+
+    const rows = res.data.values || [];
+    if (rows.length <= 1) {
+        return { remindersSent: 0, remindersFailed: 0, remindersSkipped: 0 };
+    }
+
+    const dedupeLog = pruneDedupeLog(await dedupeStore.load(), now);
+    let dedupeDirty = false;
+
+    let remindersSent = 0;
+    let remindersFailed = 0;
+    let remindersSkipped = 0;
+
+    for (let i = 1; i < rows.length; i++) {
+        const row = rows[i];
+        const email = row[0];
+        const name = row[1];
+        const currentStamps = parseInt(row[2]) || 0;
+        const lastAppointmentDate = row[3];
+        const deadlineDate = row[4];
+        const rewardAvailable = row[5] === 'SI';
+
+        if (!email || !lastAppointmentDate || rewardAvailable) continue;
+
+        const lastDate = DateTime.fromISO(lastAppointmentDate, { zone: TZ });
+        if (!lastDate.isValid) continue;
+
+        const daysSinceLast = Math.floor(now.diff(lastDate, 'days').days);
+        const daysRemaining = LOYALTY_MAX_DAYS - daysSinceLast;
+
+        let shouldSend = false;
+        let reminderType = '';
+
+        if (daysSinceLast === 20) {
+            shouldSend = true;
+            reminderType = 'day_20';
+        }
+
+        if (daysRemaining === 5) {
+            shouldSend = true;
+            reminderType = 'day_25';
+        }
+
+        if (!shouldSend) continue;
+
+        const dedupeKey = buildDedupeKey(email, lastDate.toISODate(), reminderType);
+        if (dedupeLog[dedupeKey]) {
+            remindersSkipped++;
+            continue;
+        }
+
+        const emailHtml = buildReminderEmailHtml({
+            clientName: name,
+            daysRemaining,
+            currentStamps,
+            deadlineDate,
+            type: reminderType,
+        });
+
+        try {
+            await emailApi.sendTransacEmail({
+                sender: { name: BREVO_SENDER_NAME, email: BREVO_SENDER_EMAIL },
+                to: [{ email, name }],
+                subject: reminderType === 'day_20'
+                    ? '💅 ¡Es hora de renovar tus uñas!'
+                    : '⚠️ Tu progreso de fidelidad está por expirar',
+                htmlContent: emailHtml,
+            });
+
+            dedupeLog[dedupeKey] = now.toISO();
+            dedupeDirty = true;
+            console.log(`Reminder sent (${reminderType})`);
+            remindersSent++;
+        } catch (sendError) {
+            // Un fallo puntual de Brevo no debe dejar sin recordatorio al resto de clientas.
+            console.error(`Error sending reminder (${reminderType}):`, extractBrevoErrorDetails(sendError));
+            remindersFailed++;
+        }
+    }
+
+    if (dedupeDirty) {
+        await dedupeStore.save(dedupeLog);
+    }
+
+    return { remindersSent, remindersFailed, remindersSkipped };
+}
+
 exports.handler = async (event) => {
+    const authCheck = checkHttpAuthorization(event);
+    if (!authCheck.ok) {
+        return {
+            statusCode: authCheck.statusCode,
+            body: JSON.stringify({ error: authCheck.error }),
+        };
+    }
+
     try {
         const authClient = getGoogleClient();
         const sheets = google.sheets({ version: 'v4', auth: authClient });
 
-        const res = await sheets.spreadsheets.values.get({
-            spreadsheetId: SHEET_ID,
-            range: `${LOYALTY_SHEET_NAME}!A:H`,
-        });
-
-        const rows = res.data.values || [];
-        const now = DateTime.now().setZone(TZ);
-        let remindersSent = 0;
-        let remindersFailed = 0;
-
-        for (const row of rows.slice(1)) { // Skip header
-            const email = row[0];
-            const name = row[1];
-            const currentStamps = parseInt(row[2]) || 0;
-            const lastAppointmentDate = row[3];
-            const deadlineDate = row[4];
-            const rewardAvailable = row[5] === 'SI';
-            const inPenalty = row[6] === 'SI';
-
-            // Skip if already has reward or is in penalty
-            if (rewardAvailable || currentStamps >= LOYALTY_GOAL || inPenalty) continue;
-
-            const lastDate = DateTime.fromISO(lastAppointmentDate, { zone: TZ });
-            const deadline = DateTime.fromISO(deadlineDate, { zone: TZ });
-            const daysElapsed = Math.floor(now.diff(lastDate, 'days').days);
-            const daysRemaining = Math.floor(deadline.diff(now, 'days').days);
-
-            let shouldSend = false;
-            let reminderType = '';
-
-            // Recordatorio día 20 (ciclo ideal)
-            if (daysElapsed === LOYALTY_IDEAL_DAYS - 1) {
-                shouldSend = true;
-                reminderType = 'day_20';
-            }
-
-            // Recordatorio día 25 (alerta de expiración)
-            if (daysRemaining === 5) {
-                shouldSend = true;
-                reminderType = 'day_25';
-            }
-
-            if (shouldSend) {
-                const emailHtml = buildReminderEmailHtml({
-                    clientName: name,
-                    daysRemaining,
-                    currentStamps,
-                    deadlineDate,
-                    type: reminderType
-                });
-
-                try {
-                    await brevoApi.sendTransacEmail({
-                        sender: { name: BREVO_SENDER_NAME, email: BREVO_SENDER_EMAIL },
-                        to: [{ email, name }],
-                        subject: reminderType === 'day_20'
-                            ? '💅 ¡Es hora de renovar tus uñas!'
-                            : '⚠️ Tu progreso de fidelidad está por expirar',
-                        htmlContent: emailHtml,
-                    });
-
-                    console.log(`Reminder sent to ${email} (${reminderType})`);
-                    remindersSent++;
-                } catch (sendError) {
-                    // Un fallo puntual de Brevo no debe dejar sin recordatorio al resto de clientas.
-                    console.error(`Error sending reminder to ${email}:`, extractBrevoErrorDetails(sendError));
-                    remindersFailed++;
-                }
-            }
-        }
+        const { remindersSent, remindersFailed, remindersSkipped } = await runLoyaltyReminders({ sheets });
 
         return {
             statusCode: 200,
@@ -183,13 +329,21 @@ exports.handler = async (event) => {
                 message: `Reminders processed. ${remindersSent} emails sent.`,
                 remindersSent,
                 remindersFailed,
-            })
+                remindersSkipped,
+            }),
         };
     } catch (error) {
         console.error('Error in loyalty reminders:', extractBrevoErrorDetails(error));
         return {
             statusCode: 500,
-            body: JSON.stringify({ error: error.message })
+            body: JSON.stringify({ error: error.message }),
         };
     }
+};
+
+exports._internal = {
+    checkHttpAuthorization,
+    buildDedupeKey,
+    pruneDedupeLog,
+    runLoyaltyReminders,
 };
