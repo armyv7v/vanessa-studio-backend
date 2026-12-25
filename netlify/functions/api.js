@@ -1123,7 +1123,7 @@ exports.handler = async (event) => {
         const startTime = DateTime.fromISO(reservation.startLocal, { zone: TZ });
         const endTime = DateTime.fromISO(reservation.endLocal, { zone: TZ });
 
-        // El horario se libero al expirar: verificar que nadie lo haya tomado antes de restaurar
+        // El horario pudo haberse liberado al expirar: verificar que no haya conflictos externos
         const conflictRes = await calendar.events.list({
           calendarId: CALENDAR_ID,
           timeMin: startTime.toISO(),
@@ -1132,7 +1132,11 @@ exports.handler = async (event) => {
           singleEvents: true,
           maxResults: 10,
         });
-        if ((conflictRes.data.items || []).length > 0) {
+        const calendarItems = conflictRes.data.items || [];
+        const ownEvent = calendarItems.find((item) => isSameCalendarEvent(item, reservation.eventId));
+        const otherConflicts = calendarItems.filter((item) => !isSameCalendarEvent(item, reservation.eventId));
+
+        if (otherConflicts.length > 0) {
           return {
             statusCode: 409,
             headers: corsHeaders,
@@ -1140,33 +1144,39 @@ exports.handler = async (event) => {
           };
         }
 
-        // Insertar en calendario
-        const eventTitle = `Cita (Restaurada): ${reservation.service} con ${reservation.name}${reservation.extraCupo === 'SI' ? ' (EXTRA)' : ''}`;
-        const eventDescription = [
-          `Cliente: ${reservation.name}`,
-          `Email: ${reservation.email}`,
-          `Telefono: ${reservation.phone}`,
-          `Servicio: ${reservation.service}`,
-          `Duracion: ${reservation.duration} min`,
-          `Modalidad: ${reservation.extraCupo === 'SI' ? 'Extra Cupo' : 'Normal'}`,
-          `Código de validación: ${reservation.validationCode}`,
-          `Restaurada por administrador el ${DateTime.now().setZone(TZ).toFormat('dd/MM/yyyy HH:mm')}`,
-        ].join('\n');
+        if (ownEvent) {
+          // El evento original sigue en Calendar (p. ej. auto-cancelación pausada o antes del cron): reutilizarlo sin duplicar.
+          eventId = ownEvent.id || reservation.eventId;
+          htmlLink = ownEvent.htmlLink || reservation.htmlLink;
+        } else {
+          // Insertar en calendario
+          const eventTitle = `Cita (Restaurada): ${reservation.service} con ${reservation.name}${reservation.extraCupo === 'SI' ? ' (EXTRA)' : ''}`;
+          const eventDescription = [
+            `Cliente: ${reservation.name}`,
+            `Email: ${reservation.email}`,
+            `Telefono: ${reservation.phone}`,
+            `Servicio: ${reservation.service}`,
+            `Duracion: ${reservation.duration} min`,
+            `Modalidad: ${reservation.extraCupo === 'SI' ? 'Extra Cupo' : 'Normal'}`,
+            `Código de validación: ${reservation.validationCode}`,
+            `Restaurada por administrador el ${DateTime.now().setZone(TZ).toFormat('dd/MM/yyyy HH:mm')}`,
+          ].join('\n');
 
-        const newEvent = await calendar.events.insert({
-          calendarId: CALENDAR_ID,
-          sendUpdates: 'all', // Enviar correo con invitación
-          requestBody: {
-            summary: eventTitle,
-            description: eventDescription,
-            start: { dateTime: startTime.toISO(), timeZone: TZ },
-            end: { dateTime: endTime.toISO(), timeZone: TZ },
-            attendees: [{ email: reservation.email }],
-          },
-        });
+          const newEvent = await calendar.events.insert({
+            calendarId: CALENDAR_ID,
+            sendUpdates: 'all', // Enviar correo con invitación
+            requestBody: {
+              summary: eventTitle,
+              description: eventDescription,
+              start: { dateTime: startTime.toISO(), timeZone: TZ },
+              end: { dateTime: endTime.toISO(), timeZone: TZ },
+              attendees: [{ email: reservation.email }],
+            },
+          });
 
-        eventId = newEvent.data.id;
-        htmlLink = newEvent.data.htmlLink;
+          eventId = newEvent.data.id;
+          htmlLink = newEvent.data.htmlLink;
+        }
       }
 
       const nowIso = DateTime.now().setZone(TZ).toISO();
