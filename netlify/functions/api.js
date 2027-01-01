@@ -266,9 +266,9 @@ const updateLoyaltyCard = async (sheets, email, name, appointmentDate, save = tr
       inPenalty = true; // Activa penalidad para próxima cita
       action = 'penalty_applied';
     } else {
-      // Racha activa - sumar sello
-      newStamps = card.currentStamps + 1;
-      action = 'added';
+      // Racha activa - sumar sello (tope LOYALTY_GOAL=6 según spec; canje pendiente de flujo dedicado)
+      newStamps = Math.min(card.currentStamps + 1, LOYALTY_GOAL);
+      action = card.currentStamps >= LOYALTY_GOAL ? 'reward_ready' : 'added';
     }
   } else {
     // Primera cita
@@ -340,7 +340,7 @@ const updateLoyaltyCard = async (sheets, email, name, appointmentDate, save = tr
     appointmentHistory: history,
     action,
     daysElapsed,
-    progress: Math.round((newStamps / LOYALTY_GOAL) * 100)
+    progress: Math.min(100, Math.max(0, Math.round((newStamps / LOYALTY_GOAL) * 100)))
   };
 };
 
@@ -664,7 +664,7 @@ const buildEmailHtml = ({ clientName, fecha, hora, duracion, telefono, serviceNa
           ${stampCircles}
         </div>
         <div style="background:#d63384;height:8px;border-radius:4px;overflow:hidden;margin:12px 0">
-          <div style="background:#fff;height:100%;width:${100 - progress}%;margin-left:${progress}%"></div>
+          <div style="background:#fff;height:100%;width:${100 - Math.min(100, Math.max(0, Number(progress) || 0))}%;margin-left:${Math.min(100, Math.max(0, Number(progress) || 0))}%"></div>
         </div>
         <p style="font-size:13px;color:#666;margin:8px 0">
           <b>Progreso:</b> ${currentStamps}/${LOYALTY_GOAL} citas (${progress}%)
@@ -960,16 +960,8 @@ exports.handler = async (event) => {
         };
       }
 
-      if (email) {
-        const customer = await getLatestCustomerByEmail(sheets, email);
-        if (!customer) {
-          return { statusCode: 200, headers: corsHeaders, body: JSON.stringify({ customer: null }) };
-        }
-        return { statusCode: 200, headers: corsHeaders, body: JSON.stringify({ customer }) };
-      }
-
-      // Endpoint para obtener tarjeta de fidelidad
-      if (event.path && event.path.includes('/loyalty')) {
+      // Endpoint para obtener tarjeta de fidelidad (debe evaluarse antes del lookup genérico por email)
+      if (path.includes('/loyalty')) {
         const { email: loyaltyEmail } = event.queryStringParameters || {};
         if (!loyaltyEmail) {
           return { statusCode: 400, headers: corsHeaders, body: JSON.stringify({ error: 'Email requerido' }) };
@@ -977,6 +969,14 @@ exports.handler = async (event) => {
 
         const card = await getLoyaltyCard(sheets, loyaltyEmail);
         return { statusCode: 200, headers: corsHeaders, body: JSON.stringify({ card }) };
+      }
+
+      if (email) {
+        const customer = await getLatestCustomerByEmail(sheets, email);
+        if (!customer) {
+          return { statusCode: 200, headers: corsHeaders, body: JSON.stringify({ customer: null }) };
+        }
+        return { statusCode: 200, headers: corsHeaders, body: JSON.stringify({ customer }) };
       }
 
       let timeMin, timeMax;
@@ -1948,3 +1948,5 @@ exports.handler = async (event) => {
     return { statusCode: 500, headers: corsHeaders, body: JSON.stringify({ error: 'Internal Server Error: ' + error.message }) };
   }
 };
+
+exports._internal = { getLoyaltyCard, updateLoyaltyCard, buildEmailHtml };
