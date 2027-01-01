@@ -1,5 +1,6 @@
 // netlify/functions/horarios.js
 
+const crypto = require('crypto');
 const { google } = require('googleapis');
 const { getStore } = require('@netlify/blobs');
 const fs = require('fs/promises');
@@ -59,7 +60,7 @@ const isAllowedOrigin = (origin) => !origin || getAllowedOrigins().includes(orig
 const getCorsHeaders = (event) => {
     const origin = event?.headers?.origin || event?.headers?.Origin || '';
     const headers = {
-        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Pin',
         'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
         'Access-Control-Allow-Credentials': 'true',
         'Vary': 'Origin',
@@ -359,6 +360,30 @@ async function writeConfig(data) {
     return { sheetError, blobError, localError };
 }
 
+
+function getHeaderCaseInsensitive(headers, name) {
+    if (!headers || typeof headers !== 'object') return '';
+    const target = name.toLowerCase();
+    for (const [key, value] of Object.entries(headers)) {
+        if (key.toLowerCase() === target && typeof value === 'string') {
+            return value;
+        }
+    }
+    return '';
+}
+
+function isAdminPinValid(adminPin) {
+    const expected = String(process.env.ADMIN_VALIDATION_PIN || '').trim();
+    if (!expected) return false;
+    if (typeof adminPin !== 'string' && typeof adminPin !== 'number') return false;
+    const provided = String(adminPin).trim();
+    if (!provided) return false;
+    const bufA = Buffer.from(provided, 'utf8');
+    const bufB = Buffer.from(expected, 'utf8');
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+}
+
 exports.handler = async (event) => {
     const corsHeaders = getCorsHeaders(event);
     const origin = event?.headers?.origin || event?.headers?.Origin || '';
@@ -386,6 +411,15 @@ exports.handler = async (event) => {
         }
 
         if (event.httpMethod === 'POST') {
+            const providedPin = getHeaderCaseInsensitive(event.headers, 'x-admin-pin');
+            if (!isAdminPinValid(providedPin)) {
+                return {
+                    statusCode: 401,
+                    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ error: 'PIN de administrador requerido o inválido' }),
+                };
+            }
+
             const payload = event.body ? JSON.parse(event.body) : {};
             const sanitized = sanitizeConfig(payload);
             const { sheetError, blobError, localError } = await writeConfig(sanitized);
